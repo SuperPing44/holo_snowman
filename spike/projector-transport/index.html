@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Spike: projector transport (drawing window)</title>
+<style>
+  body { margin: 0; font: 14px system-ui, sans-serif; background: #222; color: #eee; display: grid; grid-template-columns: 1fr 360px; height: 100vh; }
+  #stage { display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  #design { background: #000; max-width: 100%; max-height: 100%; touch-action: none; cursor: crosshair; outline: 1px solid #555; }
+  aside { padding: 12px; overflow: auto; background: #2b2b2b; }
+  fieldset { border: 1px solid #555; margin: 0 0 12px; }
+  label { display: block; margin: 4px 0; }
+  button { margin: 2px 4px 2px 0; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  td, th { border-bottom: 1px solid #444; padding: 2px 4px; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  #log { white-space: pre-wrap; font: 12px monospace; color: #f99; }
+  .hint { color: #aaa; font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="design"></canvas></div>
+<aside>
+  <fieldset>
+    <legend>Projector window</legend>
+    <button id="open">Open projector window</button>
+    <div class="hint">Opens on the second screen if the Window Management API allows it. Double-click the projector window for fullscreen; press H there to hide its HUD.</div>
+  </fieldset>
+  <fieldset>
+    <legend>Transport</legend>
+    <label><input type="radio" name="mode" value="a" checked> a: projector uploads this canvas directly (<code>opener</code>)</label>
+    <label><input type="radio" name="mode" value="a2"> a2: ImageBitmap per frame via <code>postMessage</code></label>
+    <label><input type="radio" name="mode" value="b"> b: <code>canvas.captureStream()</code> → video texture</label>
+    <label><input type="radio" name="mode" value="c"> c: Design model (segments) over <code>BroadcastChannel</code>, re-rendered</label>
+  </fieldset>
+  <fieldset>
+    <legend>Input</legend>
+    <label><input type="checkbox" id="auto"> Auto-draw (synthetic 200 Hz pen, reproducible)</label>
+    <label>Width <input type="range" id="width" min="2" max="60" value="16"></label>
+    <button id="clear">Clear</button>
+  </fieldset>
+  <fieldset>
+    <legend>Results (per transport, cumulative)</legend>
+    <table id="results"><thead><tr><th>mode</th><th>n</th><th>input→proj p50</th><th>p95</th><th>transport p50</th><th>p95</th><th>content fps</th><th>skipped</th><th>upload ms</th></tr></thead><tbody></tbody></table>
+    <button id="reset">Reset results</button>
+    <button id="copy">Copy as Markdown</button>
+    <div class="hint">input→proj: pointer event → projector frame rendered (before vsync/scan-out). transport: canvas stamped → projector frame rendered. Draw for ~20 s per mode.</div>
+  </fieldset>
+  <div id="env" class="hint"></div>
+  <div id="log"></div>
+</aside>
+
+<script type="module">
+import { writeStamp, STAMP_BAND } from './stamp.js';
+
+const params = new URLSearchParams(location.search);
+const W = Number(params.get('w')) || 1920;
+const H = Number(params.get('h')) || 1080;
+
+const canvas = document.getElementById('design');
+canvas.width = W; canvas.height = H;
+const ctx = canvas.getContext('2d');
+ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+
+const bc = new BroadcastChannel('spike-projector');
+const log = (msg) => { document.getElementById('log').textContent += msg + '\n'; console.log(msg); };
+const now = () => performance.timeOrigin + performance.now();
+
+// State the projector window reads through `opener.spike`.
+const spike = window.spike = {
+  canvas, W, H, mode: 'a', frame: 0,
+  stamps: new Map(),          // frame -> { time, inputTime }
+  stream: null,
+  getStream() { return (this.stream ??= canvas.captureStream()); },
+};
+let projector = null;
+
+// ---------- input ----------
+const colors = ['#ff4040', '#40ff60', '#4080ff', '#ffe040', '#ff60ff', '#ffffff', '#40ffff', '#ff9020'];
+let color = colors[0];
+let width = 16;
+let queue = [];               // pending segments {x0,y0,x1,y1,color,width,time}
+let last = null;
+
+function toCanvas(e) {
+  const r = canvas.getBoundingClientRect();
+  return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height];
+}
+function addPoint(x, y, time) {
+  if (last) queue.push({ x0: last[0], y0: last[1], x1: x, y1: y, color, width, time });
+  last = [x, y];
+}
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  color = colors[(colors.indexOf(color) + 1) % colors.length];
+  last = toCanvas(e);
+  addPoint(...last, performance.timeOrigin + e.timeStamp);
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!e.buttons) return;
+  const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+  for (const ce of events.length ? events : [e]) addPoint(...toCanvas(ce), performance.timeOrigin + ce.timeStamp);
+});
+canvas.addEventListener('pointerup', () => { last = null; });
+document.getElementById('width').oninput = (e) => { width = Number(e.target.value); };
+
+let autoTimer = null;
+document.getElementById('auto').onchange = (e) => {
+  clearInterval(autoTimer); last = null;
+  if (!e.target.checked) return;
+  const t0 = performance.now();
+  autoTimer = setInterval(() => {
+    const t = (performance.now() - t0) / 1000;
+    if (Math.floor(t / 3) !== Math.floor((t - 0.005) / 3)) { color = colors[(colors.indexOf(color) + 1) % colors.length]; }
+    addPoint(W / 2 + 0.42 * W * Math.sin(t * 1.3), H / 2 + 0.4 * H * Math.sin(t * 1.9 + 1), now());
+  }, 5);
+};
+
+function clearDesign() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  queue = []; last = null;
+  dirty = true; pendingClear = true;
+}
+document.getElementById('clear').onclick = clearDesign;
+
+// ---------- per-frame flush ----------
+let dirty = false, pendingClear = false;
+
+function drawSegments(segs) {
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, STAMP_BAND, W, H - STAMP_BAND); ctx.clip();
+  ctx.lineCap = 'round';
+  for (const s of segs) {
+    ctx.strokeStyle = s.color; ctx.lineWidth = s.width;
+    ctx.beginPath(); ctx.moveTo(s.x0, s.y0); ctx.lineTo(s.x1, s.y1); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function tick() {
+  requestAnimationFrame(tick);
+  if (!queue.length && !dirty) return;
+  const segs = queue; queue = [];
+  const inputTime = segs.length ? segs[0].time : now();
+  drawSegments(segs);
+
+  spike.frame = (spike.frame % 65535) + 1;           // never 0: an all-black stamp means "no frame"
+  writeStamp(ctx, spike.frame);
+  const stamp = { frame: spike.frame, time: now(), inputTime };
+  spike.stamps.set(stamp.frame, stamp);
+  spike.stamps.delete(stamp.frame - 600);
+  dirty = false;
+
+  if (spike.mode === 'c') {
+    bc.postMessage({ t: 'frame', segs: segs.map(({ time, ...s }) => s), clear: pendingClear, stamp });
+  } else {
+    bc.postMessage({ t: 'stamp', stamp });
+  }
+  pendingClear = false;
+
+  if (spike.mode === 'a2' && projector && !projector.closed) {
+    createImageBitmap(canvas).then((bmp) => projector.postMessage({ t: 'bitmap', bmp, frame: stamp.frame }, location.origin, [bmp]));
+  }
+}
+requestAnimationFrame(tick);
+
+// ---------- mode switching ----------
+for (const r of document.querySelectorAll('input[name=mode]')) {
+  r.onchange = () => {
+    spike.mode = r.value;
+    // In mode c the projector rebuilds the Design from segments, so start both sides empty.
+    clearDesign();
+    bc.postMessage({ t: 'mode', mode: spike.mode });
+  };
+}
+
+// ---------- projector window ----------
+document.getElementById('open').onclick = async () => {
+  let features = 'popup,width=960,height=540,left=40,top=40';
+  try {
+    if ('getScreenDetails' in window) {
+      const sd = await getScreenDetails();
+      const other = sd.screens.find((s) => s !== sd.currentScreen);
+      if (other) features = `popup,left=${other.availLeft},top=${other.availTop},width=${other.availWidth},height=${other.availHeight}`;
+      log(`screens: ${sd.screens.length}${other ? ', opening on the other screen' : ', only one screen'}`);
+    }
+  } catch (err) { log('getScreenDetails failed: ' + err.message); }
+  projector = window.open('projector.html', 'spike-projector', features);
+  if (!projector) log('window.open was blocked');
+};
+
+// ---------- results ----------
+const results = {};          // mode -> { lat:[], inLat:[], upload:[], content:[], skipped }
+bc.onmessage = ({ data }) => {
+  if (data.t === 'hello') bc.postMessage({ t: 'mode', mode: spike.mode, W, H });
+  if (data.t === 'error') log(`[projector, mode ${data.mode}] ${data.message}`);
+  if (data.t === 'stats') {
+    const r = (results[data.mode] ??= { lat: [], inLat: [], upload: [], content: [], skipped: 0 });
+    r.lat.push(...data.lat); r.inLat.push(...data.inLat); r.upload.push(...data.upload);
+    if (data.lat.length) r.content.push(data.contentFps);
+    r.skipped += data.skipped;
+    render();
+  }
+};
+const pct = (arr, p) => { if (!arr.length) return NaN; const s = [...arr].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+const avg = (arr) => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : NaN;
+const f = (x) => Number.isNaN(x) ? '–' : x.toFixed(1);
+function rows() {
+  return Object.entries(results).map(([mode, r]) => [mode, r.lat.length, f(pct(r.inLat, 0.5)), f(pct(r.inLat, 0.95)), f(pct(r.lat, 0.5)), f(pct(r.lat, 0.95)), f(avg(r.content)), r.skipped, f(avg(r.upload))]);
+}
+function render() {
+  document.querySelector('#results tbody').innerHTML = rows().map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('');
+}
+document.getElementById('reset').onclick = () => { for (const k in results) delete results[k]; render(); };
+document.getElementById('copy').onclick = async () => {
+  const head = '| mode | n | input→proj p50 ms | p95 | transport p50 ms | p95 | content fps | skipped frames | upload ms |\n|---|---|---|---|---|---|---|---|---|\n';
+  const md = `${document.getElementById('env').textContent}\n\n${head}${rows().map((r) => `| ${r.join(' | ')} |`).join('\n')}\n`;
+  await navigator.clipboard.writeText(md);
+  log('copied results');
+};
+document.getElementById('env').textContent = `${navigator.userAgent} · Design ${W}×${H} · drawing screen ${screen.width}×${screen.height}@${devicePixelRatio}x`;
+</script>
+</body>
+</html>

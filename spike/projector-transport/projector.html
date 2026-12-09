@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Spike: projector window</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #gl { width: 100%; height: 100%; display: block; }
+  #hud { position: fixed; right: 8px; bottom: 8px; font: 13px monospace; color: #0f0; background: #000a; padding: 6px; white-space: pre; pointer-events: none; }
+  video { display: none; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="hud">waiting…</div>
+<video id="video" muted playsinline></video>
+<script type="module">
+import { writeStamp, readStamp, STAMP_W, STAMP_H, STAMP_BAND } from './stamp.js';
+
+const bc = new BroadcastChannel('spike-projector');
+const hud = document.getElementById('hud');
+const video = document.getElementById('video');
+const now = () => performance.timeOrigin + performance.now();
+const opener = window.opener?.spike ? window.opener : null;
+let W = opener?.spike.W ?? 1920, H = opener?.spike.H ?? 1080;
+let mode = opener?.spike.mode ?? 'a';
+
+const report = (message) => { console.error(message); bc.postMessage({ t: 'error', mode, message }); };
+
+// ---------- WebGL2: one textured quad, letterboxed to the window ----------
+const glCanvas = document.getElementById('gl');
+const gl = glCanvas.getContext('webgl2', { alpha: false, antialias: false });
+const prog = (() => {
+  const vs = `#version 300 es
+    in vec2 p; uniform vec2 scale; out vec2 uv;
+    void main() { uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5); gl_Position = vec4(p * scale, 0.0, 1.0); }`;
+  const fs = `#version 300 es
+    precision mediump float; in vec2 uv; uniform sampler2D tex; out vec4 o;
+    void main() { o = texture(tex, uv); }`;
+  const pr = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(pr, s);
+  }
+  gl.linkProgram(pr); gl.useProgram(pr);
+  return pr;
+})();
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+const scaleLoc = gl.getUniformLocation(prog, 'scale');
+
+const tex = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, tex);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+// Read the stamp back from the texture itself, through a framebuffer.
+const fb = gl.createFramebuffer();
+gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+const stampPixels = new Uint8Array(STAMP_W * STAMP_H * 4);
+
+function upload(source) {
+  const t0 = performance.now();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  return performance.now() - t0;
+}
+
+// ---------- sources per mode ----------
+let pendingBitmap = null;          // a2
+let videoFrameReady = false;       // b
+let local = null, localCtx = null, localDirty = false;  // c
+const stamps = new Map();          // frame -> { time, inputTime } (from BroadcastChannel)
+
+window.addEventListener('message', ({ data, origin }) => {
+  if (origin !== location.origin || data?.t !== 'bitmap') return;
+  pendingBitmap?.bmp.close();
+  pendingBitmap = data;
+});
+
+function onVideoFrame() { videoFrameReady = true; video.requestVideoFrameCallback(onVideoFrame); }
+
+function setMode(m) {
+  mode = m;
+  pendingBitmap = null; videoFrameReady = false; lastFrame = 0; lastPulled = -1;
+  video.pause(); video.srcObject = null;
+  if (mode === 'b') {
+    if (!opener) { report('mode b needs window.opener'); return; }
+    video.srcObject = opener.spike.getStream();
+    video.play().catch((e) => report('video.play: ' + e.message));
+    if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(onVideoFrame);
+  }
+  if (mode === 'c') {
+    local = Object.assign(document.createElement('canvas'), { width: W, height: H });
+    localCtx = local.getContext('2d');
+    localCtx.fillStyle = '#000'; localCtx.fillRect(0, 0, W, H);
+    localDirty = true;
+  }
+}
+
+bc.onmessage = ({ data }) => {
+  if (data.t === 'mode') { if (data.W) { W = data.W; H = data.H; } setMode(data.mode); }
+  if (data.t === 'stamp') { stamps.set(data.stamp.frame, data.stamp); stamps.delete(data.stamp.frame - 600); }
+  if (data.t === 'frame' && mode === 'c' && localCtx) {
+    const c = localCtx;
+    if (data.clear) { c.fillStyle = '#000'; c.fillRect(0, 0, W, H); }
+    c.save(); c.beginPath(); c.rect(0, STAMP_BAND, W, H - STAMP_BAND); c.clip(); c.lineCap = 'round';
+    for (const s of data.segs) { c.strokeStyle = s.color; c.lineWidth = s.width; c.beginPath(); c.moveTo(s.x0, s.y0); c.lineTo(s.x1, s.y1); c.stroke(); }
+    c.restore();
+    writeStamp(c, data.stamp.frame);
+    stamps.set(data.stamp.frame, data.stamp); stamps.delete(data.stamp.frame - 600);
+    localDirty = true;
+  }
+};
+
+// Returns upload ms, or null when there was nothing new to upload.
+function pull() {
+  switch (mode) {
+    case 'a': {
+      if (!opener || opener.closed) return null;
+      const f = opener.spike.frame;
+      if (f === lastPulled) return null;
+      lastPulled = f;
+      return upload(opener.spike.canvas);        // canvas element of the other window
+    }
+    case 'a2': {
+      if (!pendingBitmap) return null;
+      const ms = upload(pendingBitmap.bmp);
+      pendingBitmap.bmp.close(); pendingBitmap = null;
+      return ms;
+    }
+    case 'b': {
+      if (video.readyState < 2) return null;
+      if ('requestVideoFrameCallback' in video && !videoFrameReady) return null;
+      videoFrameReady = false;
+      return upload(video);
+    }
+    case 'c': {
+      if (!localDirty) return null;
+      localDirty = false;
+      return upload(local);
+    }
+  }
+  return null;
+}
+
+// ---------- frame loop + measurement ----------
+let lastFrame = 0, lastPulled = -1;
+let sec = { start: performance.now(), raf: 0, content: 0, skipped: 0, lat: [], inLat: [], upload: [] };
+let errorShown = false;
+
+function loop() {
+  requestAnimationFrame(loop);
+  sec.raf++;
+  const w = glCanvas.clientWidth * devicePixelRatio | 0, h = glCanvas.clientHeight * devicePixelRatio | 0;
+  if (glCanvas.width !== w || glCanvas.height !== h) { glCanvas.width = w; glCanvas.height = h; }
+
+  let ms = null;
+  try { ms = pull(); errorShown = false; }
+  catch (e) { if (!errorShown) report(`upload failed: ${e.name}: ${e.message}`); errorShown = true; }
+
+  const fit = Math.min(w / W, h / H);
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.uniform2f(scaleLoc, W * fit / w, H * fit / h);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+  if (ms !== null) {
+    sec.upload.push(ms);
+    // Reading pixels waits for the GPU, so `shown` is "frame rendered", one vsync before scan-out.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.readPixels(0, 0, STAMP_W, STAMP_H, gl.RGBA, gl.UNSIGNED_BYTE, stampPixels);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const shown = now();
+    const frame = readStamp(stampPixels);
+    if (frame && frame !== lastFrame) {
+      if (lastFrame && frame > lastFrame + 1) sec.skipped += frame - lastFrame - 1;
+      lastFrame = frame;
+      const st = stamps.get(frame) ?? opener?.spike.stamps.get(frame);
+      if (st) { sec.content++; sec.lat.push(shown - st.time); sec.inLat.push(shown - st.inputTime); }
+    }
+  }
+
+  const elapsed = performance.now() - sec.start;
+  if (elapsed >= 1000) {
+    const stats = { t: 'stats', mode, rafFps: sec.raf * 1000 / elapsed, contentFps: sec.content * 1000 / elapsed, skipped: sec.skipped, lat: sec.lat, inLat: sec.inLat, upload: sec.upload };
+    bc.postMessage(stats);
+    const med = (a) => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1].toFixed(1) : '–';
+    hud.textContent = `mode ${mode}  ${W}×${H} → ${w}×${h}\nrAF ${stats.rafFps.toFixed(0)} fps  content ${stats.contentFps.toFixed(0)} fps  skipped ${sec.skipped}\ninput→proj ${med(sec.inLat)} ms  transport ${med(sec.lat)} ms  upload ${med(sec.upload)} ms`;
+    sec = { start: performance.now(), raf: 0, content: 0, skipped: 0, lat: [], inLat: [], upload: [] };
+  }
+}
+
+glCanvas.ondblclick = () => document.documentElement.requestFullscreen().catch((e) => report('fullscreen: ' + e.message));
+addEventListener('keydown', (e) => { if (e.key === 'h' || e.key === 'H') hud.hidden = !hud.hidden; });
+
+setMode(mode);
+bc.postMessage({ t: 'hello' });
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
