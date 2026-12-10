@@ -130,3 +130,21 @@ Bezug: [ADR 0001](adr/0001-front-only-2d-projection-mapping.md): ein Beamer von 
 - Fotos der Geräte (Typenschild, Bedienfeld, Karton), vom Nutzer am 10.12.2026 hochgeladen
 
 Hinweis: ProjectorCentral nennt zusätzlich ein „100-Segment-Farbrad“. Das passt nicht zu einem LCD-Beamer und ist vermutlich ein Datenbankfehler. Zwei andere Quellen sowie NEC selbst („XGA LCD projector“) bestätigen LCD.
+
+---
+
+## 4. Raum und Aufbau (Ticket #4)
+
+Stand: 10.12.2026.
+
+| Frage | Antwort |
+|---|---|
+| Raum / Standort der Statue | **noch offen** |
+| Freier Abstand vor der Statue | **noch offen** (Bildgröße siehe Tabelle in Abschnitt 3) |
+| Aufstellung Beamer | **Tisch oder Stativ**, ungefähr mittig vor der Statue (kein Lens Shift) |
+| Abdunkelung | **teilweise dunkel bis hell, nicht steuerbar**: mit Restlicht rechnen |
+| Steckdosen | **vorhanden, in der Nähe**: Mehrfachsteckdose für PC, Monitor, Beamer mitbringen |
+
+Folgen:
+- Weil Abstand und Licht erst vor Ort feststehen, stellt der Betreiber sie im **Einstellungsbereich des Betreibermodus** ein (siehe Ticket #8). Der Abstand selbst braucht keine Einstellung, weil die Kalibrierung pro Fläche die Geometrie abdeckt. Einstellbar sein sollten aber Werte, die vom Licht abhängen, z. B. Helligkeit/Deckkraft der Snow Base und der Projektion.
+- Bei Restlicht wirkt das Bild blass (3000 lm, 500:1). Kräftige Farben und dicke Linien helfen, und der Hintergrund außerhalb der Flächen bleibt schwarz.
