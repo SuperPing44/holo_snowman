@@ -36,6 +36,16 @@ _Avoid_: Background, base colour, fill
 The to-scale front view of the Statue that a Visitor decorates on screen. Every point of it belongs to at most one Surface (the frontmost one there); what lies off every Surface is never projected.
 _Avoid_: Canvas, outline, snowman picture
 
+**Calibration**:
+The fitted outline of every Surface on the projector image, plus the light-dependent settings, adjusted on site so the projection lands on the Statue.
+_Avoid_: Setup, alignment, mapping
+
+## Running the event
+
+**Operator**:
+The person who sets up the Statue and projector and calibrates them, in a hidden mode Visitors don't reach.
+_Avoid_: Admin, user, staff
+
 ## Decorating
 
 **Visitor**:
