@@ -17,8 +17,12 @@ The flat board behind the Head, used for a hat or hair.
 _Avoid_: Plain 1, plane, cardboard
 
 **Arm Panel**:
-One of the two flat, angled boards attached to the Torso (**left** and **right**), used for arms.
+One of the two flat boards attached to the Torso (**left** and **right**), used for arms. They face the front and are angled upwards within the front view, not turned in depth.
 _Avoid_: Plain 2, plane, stick
+
+**Plinth**:
+The black box the Statue stands on. Not a Surface: it is never projected onto.
+_Avoid_: Pedestal, stand, box
 
 **Surface**:
 Any part of the Statue that can be projected onto: a Ball or a Panel.
