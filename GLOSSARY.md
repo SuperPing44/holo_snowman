@@ -32,6 +32,10 @@ _Avoid_: Area, zone, region
 The white light projected onto every Surface underneath the Design, so that dark colours show up on the Statue.
 _Avoid_: Background, base colour, fill
 
+**Template**:
+The to-scale front view of the Statue that a Visitor decorates on screen. Every point of it belongs to at most one Surface (the frontmost one there); what lies off every Surface is never projected.
+_Avoid_: Canvas, outline, snowman picture
+
 ## Decorating
 
 **Visitor**:
