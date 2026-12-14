@@ -1,0 +1,7 @@
+Windows Registry Editor Version 5.00
+
+; Removes the Holo Snowman Edge policies again (see edge-policies.reg).
+
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge\WindowManagementAllowedForUrls]
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge\AutomaticFullscreenAllowedForUrls]
+[-HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge\PopupsAllowedForUrls]

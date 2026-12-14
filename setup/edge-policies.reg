@@ -1,0 +1,18 @@
+Windows Registry Editor Version 5.00
+
+; Holo Snowman (#17): lets the app on http://localhost:8137 open the projector
+; window on the second screen and make it fullscreen without a prompt or click.
+; Machine-wide Edge policies: double-click as administrator, then restart Edge
+; and check edge://policy. Remove with setup/edge-policies-remove.reg.
+
+; Screen details (Window Management API) without the permission prompt.
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge\WindowManagementAllowedForUrls]
+"1"="http://localhost:8137"
+
+; requestFullscreen() in the projector window without a user gesture.
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge\AutomaticFullscreenAllowedForUrls]
+"1"="http://localhost:8137"
+
+; window.open() at start-up without a user gesture (otherwise the popup blocker stops it).
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge\PopupsAllowedForUrls]
+"1"="http://localhost:8137"
